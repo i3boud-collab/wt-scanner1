@@ -12,7 +12,7 @@ async function kvGet(key) {
 
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=60");
   try {
     const data = await kvGet("wt_signals");
     if (!data) return res.status(200).json({

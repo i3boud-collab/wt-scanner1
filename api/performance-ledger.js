@@ -1,5 +1,5 @@
 module.exports = async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=60');
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
   const url = process.env.KV_REST_API_URL;
   const token = process.env.KV_REST_API_TOKEN;

@@ -18,6 +18,15 @@ async function kvSet(key,value) {
   return true;
 }
 
+async function kvAcquireLock(key,ttlMs) {
+  const url=process.env.KV_REST_API_URL, token=process.env.KV_REST_API_TOKEN;
+  if(!url||!token) return true;
+  const response=await fetch(`${url}/pipeline`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify([['SET',key,String(Date.now()),'NX','PX',String(ttlMs)]])});
+  if(!response.ok) return false;
+  const result=await response.json();
+  return result?.[0]?.result==='OK';
+}
+
 async function fetchMU() {
   const url='https://query1.finance.yahoo.com/v8/finance/chart/MU?interval=1m&range=5d&includePrePost=true';
   const response=await fetch(url,{headers:{'User-Agent':'Mozilla/5.0','Accept':'application/json'}});
@@ -35,7 +44,12 @@ module.exports=async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   if(req.method!=='GET') return res.status(405).json({error:'Method not allowed'});
   try{
-    const now=Date.now(), [{quotes,meta},stored]=await Promise.all([fetchMU(),kvGet('wt_mu_live').catch(()=>null)]);
+    const now=Date.now(), stored=await kvGet('wt_mu_live').catch(()=>null);
+    if(stored?.snapshot&&now-Number(stored.updatedAt)<55*1000) return res.status(200).json({...stored.snapshot,cached:true});
+    const ownsLock=await kvAcquireLock('wt_mu_live_lock_v2',55*1000);
+    if(!ownsLock&&stored?.snapshot) return res.status(200).json({...stored.snapshot,cached:true,refreshInProgress:true});
+    if(!ownsLock) return res.status(202).json({error:'MU refresh in progress'});
+    const {quotes,meta}=await fetchMU();
     const snapshot=analyzeMU(quotes,now,meta);
     let plans=Array.isArray(stored?.plans)?stored.plans:[];
     plans=plans.map(plan=>updatePlan(plan,quotes,now));
@@ -45,7 +59,8 @@ module.exports=async(req,res)=>{
     if(fresh) plans.unshift(updatePlan(fresh,quotes,now));
     plans=plans.sort((a,b)=>b.createdAt-a.createdAt).slice(0,60);
     const activePlan=plans.find(plan=>['TRACKING','T1_HIT','T2_HIT'].includes(plan.status))||null;
-    const saved=await kvSet('wt_mu_live',{plans,updatedAt:now}).catch(()=>false);
-    res.status(200).json({...snapshot,activePlan,plans:plans.slice(0,12),historySaved:saved});
+    const payload={...snapshot,activePlan,plans:plans.slice(0,12)};
+    const saved=await kvSet('wt_mu_live',{plans,updatedAt:now,snapshot:payload}).catch(()=>false);
+    res.status(200).json({...payload,historySaved:saved,cached:false});
   }catch(error){res.status(503).json({error:error.message||'MU live data unavailable'});}
 };

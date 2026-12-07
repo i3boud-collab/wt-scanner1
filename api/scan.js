@@ -32,6 +32,20 @@ async function kvGet(key) {
   try { return JSON.parse(json.result); } catch { return null; }
 }
 
+async function kvAcquireLock(key, ttlMs) {
+  const url = process.env.KV_REST_API_URL;
+  const token = process.env.KV_REST_API_TOKEN;
+  if (!url || !token) return true;
+  const response = await fetch(`${url}/pipeline`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify([["SET", key, String(Date.now()), "NX", "PX", String(ttlMs)]]),
+  });
+  if (!response.ok) return false;
+  const result = await response.json();
+  return result?.[0]?.result === "OK";
+}
+
 // ── Fetch Yahoo Finance ─────────────────────────────────────────
 const yahooRequestCache = new Map();
 async function fetchYahoo(symbol, interval, range, includePrePost = false) {
@@ -997,22 +1011,37 @@ module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     yahooRequestCache.clear();
-    const now = new Date().toISOString();
+    const scanAt = Date.now();
+    const now = new Date(scanAt).toISOString();
     const previous = await kvGet("wt_signals");
+    const previousAge = previous?.updatedAt ? scanAt - Date.parse(previous.updatedAt) : Infinity;
+    const sessionNow = marketSession(new Date(scanAt));
+    if (previous && (previousAge < 4.5 * 60000 || sessionNow === "closed")) {
+      return res.status(200).json({ ok: true, cached: true, updated: previous.updatedAt, reason: sessionNow === "closed" ? "market_closed" : "fresh" });
+    }
+    const ownsLock = await kvAcquireLock("wt_scan_lock_v3", 5 * 60000);
+    if (!ownsLock) return res.status(200).json({ ok: true, cached: true, scanInProgress: true, updated: previous?.updatedAt || null });
     const historyValue = await kvGet("wt_wedge_history").catch(() => null);
     const ledgerValue = await kvGet("wt_signal_ledger");
     const previousLedger = Array.isArray(ledgerValue?.records) ? ledgerValue.records : [];
     const previousHistory = Array.isArray(historyValue) ? historyValue : [];
 
+    const cadence = previous?.cadence || {};
+    const due = (key, interval) => !cadence[key] || scanAt - Date.parse(cadence[key]) >= interval;
+    const refresh = {
+      wt15m: due("wt15m", 14 * 60000), wt1h: due("wt1h", 55 * 60000), wt4h: due("wt4h", 235 * 60000),
+      breakout: due("breakout", 14 * 60000), calendar: due("calendar", 55 * 60000),
+    };
+    const reuse = value => Promise.resolve(value || { signals: [], errorCount: 0 });
     const [tf15m, tf1h, tf4h, breakout, intraday, wedgesRaw, market, calendar] = await Promise.all([
-      scanWT("15m", "5d",  1),
-      scanWT("1h",  "14d", 2),
-      scanWT("4h",  "60d", 7),
-      scanBreakout(previous?.breakout?.signals || [], now),
+      refresh.wt15m ? scanWT("15m", "5d", 1) : reuse(previous?.wt?.["15m"]),
+      refresh.wt1h ? scanWT("1h", "14d", 2) : reuse(previous?.wt?.["1h"]),
+      refresh.wt4h ? scanWT("4h", "60d", 7) : reuse(previous?.wt?.["4h"]),
+      refresh.breakout ? scanBreakout(previous?.breakout?.signals || [], now) : reuse(previous?.breakout),
       scanIntraday(previous?.intraday?.signals || [], now),
       scanWedges(previous?.wedges?.signals || [], now),
       scanMarket(),
-      scanCalendar(),
+      refresh.calendar ? scanCalendar() : Promise.resolve(previous?.market?.calendar || { date: "", events: [], earnings: [], eventSource: "cached", earningsSource: "cached" }),
     ]);
 
     const wedges = applyWedgeMarketBias(wedgesRaw, { ...market, watchlistBreadth: intraday.breadth });
@@ -1052,6 +1081,13 @@ module.exports = async (req, res) => {
       wedges: { signals: wedges.signals, events: [...(previous?.wedges?.events || []), ...wedges.events].slice(-200), errorCount: wedges.errorCount },
       market: { ...market, watchlistBreadth: intraday.breadth, calendar },
       updatedAt:   now,
+      cadence: {
+        wt15m: refresh.wt15m ? now : cadence.wt15m,
+        wt1h: refresh.wt1h ? now : cadence.wt1h,
+        wt4h: refresh.wt4h ? now : cadence.wt4h,
+        breakout: refresh.breakout ? now : cadence.breakout,
+        calendar: refresh.calendar ? now : cadence.calendar,
+      },
       symbolCount: SYMBOLS.length,
       health: {
         failedSymbols: { intraday: intraday.errorCount, breakout: breakout.errorCount, wedges: wedges.errorCount,
