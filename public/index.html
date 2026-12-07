@@ -434,7 +434,7 @@ body{background:#080f1c;background-image:radial-gradient(ellipse 60% 30% at 75% 
 
 <!-- ══ MARKET OVERVIEW SECTION ══ -->
 <div class="tf-wrap" id="wrap-mu">
-  <div class="mu-strip"><span id="muRefreshState">تحديث كل 30 ثانية عند فتح الصفحة</span><button onclick="fetchMULive(true)">تحديث MU ↻</button></div>
+  <div class="mu-strip"><span id="muRefreshState">تحديث كل 60 ثانية عند فتح الصفحة</span><button onclick="fetchMULive(true)">تحديث MU ↻</button></div>
 </div>
 <div class="tf-wrap" id="wrap-ledger">
   <div class="filters" id="filters-ledger">
@@ -575,7 +575,7 @@ function setTF(tf) {
 // ═══════════════════════════════════════════════════════════════
 async function fetchData() {
   try {
-    const res = await fetch('/api/signals',{cache:'no-store'});
+    const res = await fetch('/api/signals');
     if(!res.ok) throw new Error('Signals unavailable');
     const d   = await res.json();
     updatedAt=d.updatedAt||null;
@@ -603,16 +603,18 @@ async function fetchData() {
 
     renderStats();
     renderCards();
+    return d;
   } catch(e) {
     document.getElementById('ibUpdate').textContent = 'خطأ في الاتصال';
     scanError=true;
     updateDataHealth();
+    return null;
   }
 }
 
 async function fetchLedger() {
   try {
-    const res=await fetch('/api/performance-ledger',{cache:'no-store'});
+    const res=await fetch('/api/performance-ledger');
     if(!res.ok) throw new Error('unavailable');
     const value=await res.json();
     ledger={records:Array.isArray(value.records)?value.records:[],updatedAt:value.updatedAt,error:null};
@@ -629,7 +631,7 @@ async function fetchMULive(force=false) {
     const response=await fetch('/api/mu-live',{cache:'no-store'});
     if(!response.ok) throw new Error('unavailable');
     muData=await response.json();
-    if(state) state.textContent=`آخر جلب ${ledgerDate(muData.fetchedAt)} · تحديث تلقائي 30 ثانية`;
+    if(state) state.textContent=`آخر جلب ${ledgerDate(muData.fetchedAt)} · تحديث تلقائي 60 ثانية`;
   }catch{muError='تعذر جلب بيانات MU الآن. حاول التحديث بعد قليل.';if(state)state.textContent=muError;}
   finally{muLoading=false;if(strat==='mu')renderCards();}
 }
@@ -658,8 +660,12 @@ async function runLiveScan() {
 }
 
 async function refreshLive(forceScan=false) {
-  if(forceScan || isMarketScanWindow()) await runLiveScan();
-  await fetchData();
+  const stored=await fetchData();
+  const age=stored?.updatedAt?Date.now()-Date.parse(stored.updatedAt):Infinity;
+  if(forceScan || (isMarketScanWindow()&&age>=4.5*60000)) {
+    await runLiveScan();
+    await fetchData();
+  }
   if(strat==='ledger') await fetchLedger();
 }
 
@@ -1457,7 +1463,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   setTF('1h');
   refreshLive();
   setInterval(refreshLive, REFRESH);
-  setInterval(()=>{if(strat==='mu'&&!document.hidden)fetchMULive();},30000);
+  setInterval(()=>{if(strat==='mu'&&!document.hidden)fetchMULive();},60000);
   document.addEventListener('visibilitychange',()=>{ if(!document.hidden) strat==='mu'?fetchMULive():refreshLive(); });
 });
 </script>
