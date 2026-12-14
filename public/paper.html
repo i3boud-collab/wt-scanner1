@@ -1,0 +1,20 @@
+<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>محفظة اللحظي</title>
+<style>body{background:#08101e;color:#edf4ff;font:15px/1.8 system-ui;margin:24px auto;padding:0 14px;max-width:750px}article,section{background:#101d30;border:1px solid #243b58;border-radius:15px;margin:10px 0;padding:14px}main{display:grid;grid-template-columns:1fr 1fr;gap:8px}section{margin:0}strong{display:block;font-size:23px;direction:ltr;text-align:right}a,b{color:#75adff}small,p{color:#abc0db}h2{font-size:18px}.up{color:#39d6a1}.down{color:#ff7182}bdi{display:inline-block}#state{color:#ffc76b}h1{font-size:24px}</style>
+<a href="/">لوحة الإشارات ←</a><h1>محفظة اللحظي · افتراضية</h1><div id="state">جارٍ الاتصال</div><div id="view"></div>
+<p>عقد واحد خارج نطاق الربح ٢–٢٥٪ · حتى ٤٠ دولارًا قبل الرسوم · شراء Ask وبيع Bid · رسوم مفترضة ٠٫٦٥ دولار لكل جانب. الخروج عند رصد هدف السهم الأول أو قبل نهاية الجلسة الثالثة بعشر دقائق، حسب توفر السعر. لا يوجد وقف سعري.</p>
+<small>أسعار السهم من IEX. المحاكاة تعتمد على عينات دورية ولا تضمن تنفيذ السعر أو التقاط كل لمسة. التواريخ ميلادية بتوقيت السعودية.</small>
+<script>
+const $=id=>document.getElementById(id),fmt=n=>'<bdi dir="ltr">$'+n.toFixed(2)+'</bdi>',date=t=>t?new Date(t).toLocaleString('en-GB',{timeZone:'Asia/Riyadh'}):'—';
+const tile=(label,v)=>'<section>'+label+'<strong>'+v+'</strong></section>';
+const pnl=n=>'<span class="'+(n>=0?'up':'down')+'">'+fmt(n)+'</span>';
+function card(p){return '<article><b dir="ltr">'+p.symbol+' · '+p.side.toUpperCase()+' '+p.strike+' · '+p.expiry+'</b><br>شراء '+fmt(p.ask)+' · '+date(p.at)+'<br>هدف السهم '+fmt(p.target)+' · تكلفة العقد '+fmt(p.cost)+'<br>'+(p.exit?'بيع '+fmt(p.bid)+' · '+date(p.exit)+'<br>'+p.reason+' · '+pnl(p.pnl):'آخر طلب '+fmt(p.bid)+' · '+date(p.quoteAt)+'<br>صافي تقديري '+pnl(p.bid*100-.65-p.cost))+'</article>'}
+async function refresh(){
+try{
+ const s=await (await fetch('/api/paper',{cache:'no-store'})).json();
+ $('state').textContent=s.error||s.message+' · '+date(s.updated)+(Date.now()-s.updated>420000?' · التحديث قديم':'');
+ if(!s.closed){$('view').innerHTML='';return}
+ const n=s.closed.length,w=s.closed.filter(t=>t.pnl>0).length;
+ $('view').innerHTML='<p>'+(s.feed==='opra'?'OPRA':'Indicative · أسعار إرشادية معدلة')+'</p><main>'+tile('رأس المال',fmt(s.capital))+tile('النقد المتاح',fmt(s.cash))+tile('صافي المحقق',pnl(s.closed.reduce((a,t)=>a+t.pnl,0)))+tile('الرابحة من المغلقة',n?w+'/'+n+' · '+(100*w/n).toFixed(1)+'%':'—')+'</main><h2>المركز المفتوح</h2>'+(s.open?card(s.open):'لا يوجد')+'<h2>العمليات المغلقة</h2>'+s.closed.map(card).join('');
+}catch{$('state').textContent='فشل الاتصال · البيانات المعروضة غير محدثة'}}
+refresh();setInterval(refresh,60000)
+</script></html>
